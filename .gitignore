@@ -1,0 +1,8 @@
+.env
+*.env
+__pycache__/
+node_modules/
+incoming_docs/*
+output_docs/*
+!incoming_docs/.gitkeep
+!output_docs/.gitkeep

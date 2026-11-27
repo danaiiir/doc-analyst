@@ -1,0 +1,22 @@
+services:
+  n8n:
+    image: n8nio/n8n:2.38.1
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=Europe/Athens
+      - TZ=Europe/Athens
+      - NODES_EXCLUDE=[]
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=1
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./incoming_docs:/home/node/.n8n-files/incoming_docs
+      - ./output_docs:/home/node/.n8n-files/output_docs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  n8n_data:
+    external: true

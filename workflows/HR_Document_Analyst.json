@@ -1,0 +1,710 @@
+{
+  "name": "HR Document Analyst",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerOn": "folder",
+        "path": "/home/node/.n8n-files/incoming_docs",
+        "events": [
+          "add"
+        ],
+        "options": {
+          "awaitWriteFinish": true,
+          "depth": 0,
+          "usePolling": true
+        }
+      },
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        384
+      ],
+      "id": "df547f9e-8913-4e8f-b20f-24677a133470",
+      "name": "Watch incoming_docs"
+    },
+    {
+      "parameters": {
+        "fileSelector": "={{ $json.path }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        384
+      ],
+      "id": "5485e13a-8539-4e3c-b278-54533def5624",
+      "name": "Read file"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8010/extract",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        384
+      ],
+      "id": "eeb73465-767c-4aa4-b81a-54681177d94d",
+      "name": "Extract text",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const MAX_CHARS = 30000; // keep requests small and cheap\nconst text = ($json.extracted_text || '').slice(0, MAX_CHARS);\n\nconst prompt = `You are an HR document intelligence assistant for a company's People team.\nAnalyze the HR document below and return ONLY a JSON object that matches the schema.\n\nClassification rules (pick exactly one):\n- complaint: an employee raises a grievance about a person, behaviour or workplace issue\n- support_ticket: an employee request or question (payroll, access, benefits, equipment, IT)\n- onboarding: new-hire paperwork, onboarding checklists, welcome packs\n- leave_request: annual, sick, parental or unpaid leave requests\n- performance_review: appraisals, performance improvement plans, review notes\n- policy: company policies, handbooks, HR announcements\n- other: anything else\n\nField rules:\n- summary: 2-3 sentences, factual, no opinions.\n- sentiment: the tone of the author (positive, neutral or negative).\n- entities: only names, organizations, dates and monetary amounts that literally appear in the text. Use [] when none.\n- action_items: concrete next steps for HR, max 5.\n- confidence_score: 0.0-1.0, how confident you are in the classification. Use below 0.6 when the document is vague or missing key details.\n\nDocument text:\n\"\"\"\n${text}\n\"\"\"`;\n\nconst stringList = { type: 'array', items: { type: 'string' } };\n\nconst geminiBody = {\n  contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: {\n    responseMimeType: 'application/json',\n    responseJsonSchema: {\n      type: 'object',\n      properties: {\n        summary: { type: 'string' },\n        classification: {\n          type: 'string',\n          enum: ['complaint', 'support_ticket', 'onboarding', 'leave_request',\n                 'performance_review', 'policy', 'other'],\n        },\n        sentiment: { type: 'string', enum: ['positive', 'neutral', 'negative'] },\n        entities: {\n          type: 'object',\n          properties: {\n            people: stringList,\n            organizations: stringList,\n            dates: stringList,\n            amounts: stringList,\n          },\n          required: ['people', 'organizations', 'dates', 'amounts'],\n        },\n        action_items: stringList,\n        confidence_score: { type: 'number', minimum: 0, maximum: 1 },\n      },\n      required: ['summary', 'classification', 'sentiment', 'entities',\n                 'action_items', 'confidence_score'],\n    },\n    thinkingConfig: { thinkingLevel: 'low' },\n  },\n};\n\nreturn {\n  json: {\n    filename: $json.filename,\n    file_type: $json.file_type,\n    char_count: $json.char_count,\n    truncated: ($json.extracted_text || '').length > MAX_CHARS,\n    gemini_body: geminiBody,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        384
+      ],
+      "id": "b5a9da95-7835-4641-b0f1-0e04f78d3c77",
+      "name": "Build Gemini request"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_body) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        896,
+        384
+      ],
+      "id": "2ef41575-b24e-4016-8d37-96ac3bf92d74",
+      "name": "Gemini analyze",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "vaCUK9IC7JPqvyiC",
+          "name": "Gemini API Key"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source = $('Build Gemini request').item.json;\nconst candidate = ($json.candidates || [])[0];\n\nif (!candidate || !candidate.content || !candidate.content.parts) {\n  const reason = candidate?.finishReason || $json.promptFeedback?.blockReason || 'no candidates returned';\n  throw new Error(`Gemini returned no usable answer for ${source.filename}: ${reason}`);\n}\n\n// Join all text parts and strip ```json fences, just in case\nconst raw = candidate.content.parts.map(p => p.text || '').join('').trim()\n  .replace(/^```(?:json)?\\s*/i, '').replace(/```$/, '').trim();\n\nlet analysis;\ntry {\n  analysis = JSON.parse(raw);\n} catch (e) {\n  throw new Error(`Gemini answer for ${source.filename} is not valid JSON: ${raw.slice(0, 200)}`);\n}\n\nreturn {\n  json: {\n    filename: source.filename,\n    file_type: source.file_type,\n    summary: analysis.summary || '',\n    classification: analysis.classification || 'other',\n    sentiment: analysis.sentiment || 'neutral',\n    entities: analysis.entities || { people: [], organizations: [], dates: [], amounts: [] },\n    action_items: analysis.action_items || [],\n    confidence_score: Number(analysis.confidence_score ?? 0),\n    model: $json.modelVersion,\n    tokens_used: $json.usageMetadata?.totalTokenCount ?? null,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ],
+      "id": "08e63d0f-ce97-469e-8529-4924bdba098f",
+      "name": "Parse Gemini response"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8010/enrich",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        192
+      ],
+      "id": "5625ed16-35bf-43f3-81cb-e5ccd965685b",
+      "name": "Enrich metadata",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const analysis = $('Parse Gemini response').item.json;\nreturn { json: { ...analysis, ...$json } };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        192
+      ],
+      "id": "a45ab2f7-0646-4a9a-9e9a-ddf4954a051e",
+      "name": "Combine results"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU",
+          "mode": "list",
+          "cachedResultName": "HR Document Analyst – Results",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Results",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "filename": "={{ $json.filename }}",
+            "file_type": "={{ $json.file_type }}",
+            "processed_at": "={{ $json.processed_at }}",
+            "department": "={{ $json.department }}",
+            "sentiment": "={{ $json.sentiment }}",
+            "adjusted_confidence": "={{ $json.adjusted_confidence }}",
+            "confidence_score": "={{ $json.original_confidence }}",
+            "sensitivity": "={{ $json.sensitivity }}",
+            "summary": "={{ $json.summary.slice(0, 500) }}",
+            "action_items": "={{ $json.action_items.join(', ') }}",
+            "document_id": "={{ $json.document_id }}",
+            "classification       ": "={{ $json.classification }}",
+            "routing_tag       ": "={{ $json.routing_tag }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "document_id",
+              "displayName": "document_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "filename",
+              "displayName": "filename",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "file_type",
+              "displayName": "file_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "processed_at",
+              "displayName": "processed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "classification       ",
+              "displayName": "classification       ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "department",
+              "displayName": "department",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sentiment",
+              "displayName": "sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "confidence_score",
+              "displayName": "confidence_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "adjusted_confidence",
+              "displayName": "adjusted_confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sensitivity",
+              "displayName": "sensitivity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "routing_tag       ",
+              "displayName": "routing_tag       ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "action_items",
+              "displayName": "action_items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        96
+      ],
+      "id": "fdac273d-2ced-48ff-8437-72c8e4aec92c",
+      "name": "Save to Google Sheets",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "NOyuLcCNkSu9Db9q",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\n\nfor (const item of $('Combine results').all()) {\n  const r = item.json;\n  const base = `${r.filename.replace(/\\.[^.]+$/, '')}_${r.document_id.slice(0, 8)}`;\n  const list = (arr) => (arr && arr.length ? arr.map(x => `- ${x}`).join('\\n') : '- none');\n\n  const md = `# HR Document Report: ${r.filename}\n\n| Field | Value |\n|---|---|\n| Document ID | ${r.document_id} |\n| Processed at | ${r.processed_at} |\n| Classification | ${r.classification} |\n| Department | ${r.department} |\n| Sentiment | ${r.sentiment} |\n| Sensitivity | ${r.sensitivity} (${r.sensitivity_reason}) |\n| Routing tag | **${r.routing_tag}** |\n| Confidence | ${r.original_confidence} (adjusted: ${r.adjusted_confidence}) |\n\n## Summary\n\n${r.summary}\n\n## Action items\n\n${list(r.action_items)}\n\n## Entities\n\n**People**\n${list(r.entities.people)}\n\n**Organizations**\n${list(r.entities.organizations)}\n\n**Dates**\n${list(r.entities.dates)}\n\n**Amounts**\n${list(r.entities.amounts)}\n\n---\n_Generated by n8n + ${r.model}_\n`;\n\n  const files = [\n    { name: `${base}.json`, mime: 'application/json', content: JSON.stringify(r, null, 2) },\n    { name: `${base}.md`, mime: 'text/markdown', content: md },\n  ];\n\n  for (const f of files) {\n    out.push({\n      json: { fileName: f.name },\n      binary: {\n        data: {\n          data: Buffer.from(f.content, 'utf8').toString('base64'),\n          mimeType: f.mime,\n          fileName: f.name,\n        },\n      },\n    });\n  }\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        0
+      ],
+      "id": "c5e0866f-e0ee-46d8-9c00-edb877a85cdd",
+      "name": "Build report files"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/home/node/.n8n-files/output_docs/{{ $json.fileName }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        2240,
+        0
+      ],
+      "id": "b22ca8f6-235b-45e6-a29e-d28e8bede060",
+      "name": "Write report files"
+    },
+    {
+      "parameters": {
+        "sendTo": "danaerafto@gmail.com",
+        "subject": "=[{{ $('Combine results').item.json.classification }}] New document processed: {{ $('Combine results').item.json.filename }}",
+        "message": "={{ (() => {\n  const r = $('Combine results').item.json;\n  const sheetUrl = 'https://docs.google.com/spreadsheets/d/1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU/edit?gid=0#gid=0';\n  const li = (a) => a && a.length ? '<ul>' + a.map(x => `<li>${x}</li>`).join('') + '</ul>' : '<p>None</p>';\n  return `\n<h2>Document Processed</h2>\n<p><b>File:</b> ${r.filename}</p>\n<p><b>Classification:</b> ${r.classification}</p>\n<p><b>Sentiment:</b> ${r.sentiment}</p>\n<p><b>Department:</b> ${r.department}</p>\n<p><b>Sensitivity:</b> ${r.sensitivity}</p>\n<p><b>Routing tag:</b> ${r.routing_tag}</p>\n<p><b>Confidence:</b> ${r.adjusted_confidence}</p>\n<h3>Summary</h3>\n<p>${r.summary}</p>\n<h3>Action items</h3>\n${li(r.action_items)}\n<p><a href=\"${sheetUrl}\">Open in Google Sheets</a> (document ID: ${r.document_id})</p>\n<hr>\n<p><i>Sent automatically by n8n + Gemini 3 Document Analyst</i></p>`;\n})() }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        192
+      ],
+      "id": "fd91251e-ec74-4992-bd93-ca256f9ca62a",
+      "name": "Send email notification",
+      "webhookId": "c2a97cb3-0ac2-419b-ab59-11eb7fb994ed",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "EZUcPCZmXZAMfB92",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "command": "={{ (() => {\n  const p = $('Watch incoming_docs').item.json.path;\n  const q = s => \"'\" + s.replace(/'/g, \"'\\\\''\") + \"'\";\n  return `mkdir -p /home/node/.n8n-files/incoming_docs/processed && mv ${q(p)} /home/node/.n8n-files/incoming_docs/processed/`;\n})() }}"
+      },
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        2240,
+        192
+      ],
+      "id": "d761c6bf-f780-4352-9e02-e5fc8639f100",
+      "name": "Archive processed file",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX_RETRIES = 4;\nconst err = JSON.stringify($json).toLowerCase();\nconst retryable = ['429', 'too many requests', 'resource_exhausted', '503', 'overloaded', 'unavailable']\n  .some(k => err.includes(k));\n\nif (!retryable) {\n  throw new Error(`Gemini failed with a non-retryable error: ${err.slice(0, 300)}`);\n}\nif ($runIndex >= MAX_RETRIES) {\n  throw new Error(`Gemini still rate-limited after ${MAX_RETRIES} extra attempts`);\n}\n\nconst request = $('Build Gemini request').first().json;\nreturn [{ json: { ...request, gemini_attempt: $runIndex + 2 } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        384
+      ],
+      "id": "83d42e64-b01e-45d6-954e-4446af5c8975",
+      "name": "Check retry"
+    },
+    {
+      "parameters": {
+        "amount": 30
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        464
+      ],
+      "id": "4e6007be-3bce-43ce-b4d2-4e03bcd23ed8",
+      "name": "Wait before retry",
+      "webhookId": "2c036116-24ec-47b2-b99b-b9a99b292501"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "e9270d60-b018-4030-b9c9-f407899ed951",
+              "leftValue": "={{ $json.sensitivity }}",
+              "rightValue": "confidential",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            },
+            {
+              "id": "c8e8a883-0d30-4430-9085-e9374a5e74dd",
+              "leftValue": "={{ $json.routing_tag }}",
+              "rightValue": "escalate",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1808,
+        432
+      ],
+      "id": "2950b757-f8e6-4638-849d-8394d62e1346",
+      "name": "Is sensitive?"
+    },
+    {
+      "parameters": {
+        "sendTo": "danaerafto@gmail.com",
+        "subject": "=🚨 [HIGH PRIORITY] {{ $json.sensitivity.toUpperCase() }} – {{ $json.routing_tag }}: {{ $json.filename }}",
+        "message": "={{ (() => {\n  const r = $json;\n  const li = (a) => a && a.length ? '<ul>' + a.map(x => `<li>${x}</li>`).join('') + '</ul>' : '<p>None</p>';\n  return `\n<div style=\"background:#b00020;color:#fff;padding:12px 16px;font-family:Arial,sans-serif;\">\n  <h2 style=\"margin:0;\">Sensitive HR document detected</h2>\n  <p style=\"margin:4px 0 0;\">Handle according to the confidential data policy. Do not forward.</p>\n</div>\n<div style=\"font-family:Arial,sans-serif;padding:12px 16px;\">\n  <p><b>File:</b> ${r.filename}</p>\n  <p><b>Classification:</b> ${r.classification} → ${r.department}</p>\n  <p><b>Sensitivity:</b> ${r.sensitivity} (${r.sensitivity_reason})</p>\n  <p><b>Routing tag:</b> ${r.routing_tag}</p>\n  <p><b>Escalation keywords:</b> ${r.escalation_keywords.length ? r.escalation_keywords.join(', ') : 'none'}</p>\n  <h3>Summary</h3>\n  <p>${r.summary}</p>\n  <h3>Action items</h3>\n  ${li(r.action_items)}\n  <p style=\"color:#666;\">Document ID: ${r.document_id}</p>\n</div>`;\n})() }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2048,
+        416
+      ],
+      "id": "2343d8e6-f258-4603-af43-5775fbc1a6f0",
+      "name": "Send sensitivity alert",
+      "webhookId": "9229ea10-8e10-4d86-b61f-ca937b8479b8",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "EZUcPCZmXZAMfB92",
+          "name": "Gmail account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Watch incoming_docs": {
+      "main": [
+        [
+          {
+            "node": "Read file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read file": {
+      "main": [
+        [
+          {
+            "node": "Extract text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract text": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gemini request": {
+      "main": [
+        [
+          {
+            "node": "Gemini analyze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini analyze": {
+      "main": [
+        [
+          {
+            "node": "Parse Gemini response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Gemini response": {
+      "main": [
+        [
+          {
+            "node": "Enrich metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich metadata": {
+      "main": [
+        [
+          {
+            "node": "Combine results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine results": {
+      "main": [
+        [
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is sensitive?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Build report files",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send email notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report files": {
+      "main": [
+        [
+          {
+            "node": "Write report files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email notification": {
+      "main": [
+        [
+          {
+            "node": "Archive processed file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check retry": {
+      "main": [
+        [
+          {
+            "node": "Wait before retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before retry": {
+      "main": [
+        [
+          {
+            "node": "Gemini analyze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is sensitive?": {
+      "main": [
+        [
+          {
+            "node": "Send sensitivity alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "NTQtNSCJbieW55GB",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "a2659384-d764-4949-911d-e2bfa566b7af",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "fb4bc173c9afac5966acc5e884938a78498398501fe005f86ac79393ba1b3321"
+  },
+  "nodeGroups": [],
+  "id": "cljN5JZhcefrQeIr",
+  "tags": []
+}

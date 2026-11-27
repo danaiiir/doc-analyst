@@ -1,0 +1,183 @@
+{
+  "name": "HR Document Analyst – Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "f88cefdc-933f-44f5-b5d5-73ea0496f67c",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU",
+          "mode": "list",
+          "cachedResultName": "HR Document Analyst – Results",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1360485658,
+          "mode": "list",
+          "cachedResultName": "Errors",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1iU8B3NY8rMXYIqAXvZ2mBsW3XwUKBx6TwTwR1K3e8yU/edit#gid=1360485658"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "workflow": "={{ $json.workflow.name }}",
+            "failed_node": "={{ $json.execution.lastNodeExecuted }}",
+            "error_message": "={{ $json.execution.error.message }}",
+            "execution_id": "={{ $json.execution.id }}",
+            "execution_url": "={{ $json.execution.url }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow",
+              "displayName": "workflow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failed_node",
+              "displayName": "failed_node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_url",
+              "displayName": "execution_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        224,
+        0
+      ],
+      "id": "b6d67b5c-24b7-485a-b452-e642b2778b75",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "NOyuLcCNkSu9Db9q",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "danaerafto@gmail.com",
+        "subject": "=[ERROR] {{ $('Error Trigger').item.json.workflow.name }} failed at {{ $('Error Trigger').item.json.execution.lastNodeExecuted }}",
+        "message": "=<h2>Workflow failed</h2>\n<p><b>Node:</b> {{ $('Error Trigger').item.json.execution.lastNodeExecuted }}</p>\n<p><b>Error:</b> {{ $('Error Trigger').item.json.execution.error.message }}</p>\n<p><a href=\"{{ $('Error Trigger').item.json.execution.url }}\">Open the failed execution</a></p>\n<p>The file is still in incoming_docs. Fix the cause, then move the file out and back in to reprocess it.</p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "ec061c8f-13a9-4930-91fe-6e5d8af9e65e",
+      "name": "Send a message",
+      "webhookId": "0d35642b-ac40-4464-95ff-49fae708c7ba",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "EZUcPCZmXZAMfB92",
+          "name": "Gmail account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "6d54adb3-38ac-44e2-8584-91ff38e3136c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "fb4bc173c9afac5966acc5e884938a78498398501fe005f86ac79393ba1b3321"
+  },
+  "nodeGroups": [],
+  "id": "NTQtNSCJbieW55GB",
+  "tags": []
+}
